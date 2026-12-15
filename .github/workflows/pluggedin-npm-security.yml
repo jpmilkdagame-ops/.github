@@ -1,0 +1,50 @@
+name: PLUGGEDIN npm security gate
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: '.'
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Require reproducible dependency lock
+        run: test -f package-lock.json
+      - name: Install without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Audit all dependencies including development
+        run: npm audit --audit-level=high
+      - name: Check resolved Vite security floors
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const lock = require('./package-lock.json');
+          if (!lock.packages) throw Error('Unsupported lockfile format');
+          const floors = {6:[4,6],7:[3,8],8:[3,7]};
+          const failures=[];
+          for (const [path,pkg] of Object.entries(lock.packages)) {
+            if (!/(^|\/)node_modules\/(vite|vite-plus)$/.test(path)) continue;
+            const v=pkg.version || '';
+            const match=/^(\d+)\.(\d+)\.(\d+)$/.exec(v);
+            if (!match) { failures.push(path+' '+v+' unsupported version'); continue; }
+            const [major,minor,patch]=match.slice(1).map(Number);
+            let good=false;
+            if (path.endsWith('/vite-plus')) good=major===1&&(minor>5||(minor===5&&patch>=1));
+            else if(major===8) good=(minor===1&&patch>=7)||(minor===2&&patch>=5)||(minor===3&&patch>=7);
+            else if(floors[major]) {const [m,p]=floors[major];good=minor>m||(minor===m&&patch>=p);}
+            if(!good) failures.push(path+' '+v+' requires security review');
+          }
+          if(failures.length){console.error(failures.join('\n'));process.exit(1);}
+          console.log('Vite lockfile security policy passed');
+          NODE
